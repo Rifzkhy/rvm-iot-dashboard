@@ -6,4 +6,4 @@ node_modules/
 *.bin
 *.elf
 .vscode/
-firmware-esp32/
+/firmware-esp32
