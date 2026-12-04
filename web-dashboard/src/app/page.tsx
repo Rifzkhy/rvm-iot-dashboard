@@ -163,6 +163,112 @@ export default function DashboardPage() {
     ];
   }, [logs]);
 
+  // Ringkasan Komputasi Statistik
+  const statsSummary = useMemo(() => {
+    const getMedian = (arr: number[]) => {
+      if (arr.length === 0) return 0;
+      const mid = Math.floor(arr.length / 2);
+      return arr.length % 2 !== 0 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+    };
+
+    const calcDescriptive = (label: string, values: number[]) => {
+      const n = values.length;
+      if (n === 0) {
+        return { label, n: 0, mean: 0, median: 0, sd: 0, variance: 0, min: 0, max: 0, iqr: 0 };
+      }
+      const sorted = [...values].sort((a, b) => a - b);
+      const mean = values.reduce((acc, v) => acc + v, 0) / n;
+      const variance = n > 1 ? values.reduce((acc, v) => acc + (v - mean) ** 2, 0) / (n - 1) : 0;
+      const sd = Math.sqrt(variance);
+      const q1 = getMedian(sorted.slice(0, Math.floor(n / 2)));
+      const q2 = getMedian(sorted);
+      const q3 = getMedian(sorted.slice(Math.ceil(n / 2)));
+      return {
+        label,
+        n,
+        mean,
+        median: q2,
+        sd,
+        variance,
+        min: sorted[0],
+        max: sorted[n - 1],
+        iqr: q3 - q1,
+      };
+    };
+
+    const descriptiveRows = [
+      calcDescriptive('Jarak HC-SR04 (cm)', logs.map((l) => l.jarak_hcsr04_cm)),
+      calcDescriptive(
+        'Durasi Siklus - BERHASIL (ms)',
+        logs.filter((l) => l.status_siklus === 'BERHASIL').map((l) => l.durasi_siklus_ms)
+      ),
+      calcDescriptive(
+        'Durasi Siklus - GAGAL (ms)',
+        logs.filter((l) => l.status_siklus === 'GAGAL').map((l) => l.durasi_siklus_ms)
+      ),
+    ];
+
+    // 95% Confidence Interval (Proporsi Keberhasilan)
+    const nTotal = logs.length;
+    const nSuccess = logs.filter((l) => l.status_siklus === 'BERHASIL').length;
+    const p = nTotal > 0 ? nSuccess / nTotal : 0;
+    const margin = nTotal > 0 ? 1.96 * Math.sqrt((p * (1 - p)) / nTotal) : 0;
+    const ciLower = Math.max(0, (p - margin) * 100);
+    const ciUpper = Math.min(100, (p + margin) * 100);
+
+    // Uji Chi-Square 2x2 (Klasifikasi vs Status Siklus)
+    const a = logs.filter((l) => l.klasifikasi === 'Botol Plastik' && l.status_siklus === 'BERHASIL').length;
+    const b = logs.filter((l) => l.klasifikasi === 'Botol Plastik' && l.status_siklus === 'GAGAL').length;
+    const c = logs.filter((l) => l.klasifikasi === 'Kaleng' && l.status_siklus === 'BERHASIL').length;
+    const d = logs.filter((l) => l.klasifikasi === 'Kaleng' && l.status_siklus === 'GAGAL').length;
+    const totalChi = a + b + c + d;
+
+    let chiSquare = 0;
+    let chiValid = false;
+    if (totalChi > 0) {
+      const r1 = a + b;
+      const r2 = c + d;
+      const c1 = a + c;
+      const c2 = b + d;
+      const cells = [
+        { o: a, e: (r1 * c1) / totalChi },
+        { o: b, e: (r1 * c2) / totalChi },
+        { o: c, e: (r2 * c1) / totalChi },
+        { o: d, e: (r2 * c2) / totalChi },
+      ];
+      if (cells.every((cell) => cell.e > 0)) {
+        chiSquare = cells.reduce((acc, cell) => acc + (cell.o - cell.e) ** 2 / cell.e, 0);
+        chiValid = true;
+      }
+    }
+
+    // Histogram Distribusi Jarak HC-SR04
+    const bins = [
+      { interval: '0-5 cm', count: 0 },
+      { interval: '6-10 cm', count: 0 },
+      { interval: '11-15 cm', count: 0 },
+      { interval: '16-20 cm', count: 0 },
+      { interval: '21-25 cm', count: 0 },
+      { interval: '>25 cm', count: 0 },
+    ];
+    logs.forEach((l) => {
+      const j = l.jarak_hcsr04_cm;
+      if (j <= 5) bins[0].count++;
+      else if (j <= 10) bins[1].count++;
+      else if (j <= 15) bins[2].count++;
+      else if (j <= 20) bins[3].count++;
+      else if (j <= 25) bins[4].count++;
+      else bins[5].count++;
+    });
+
+    return {
+      descriptiveRows,
+      ci: { p: p * 100, lower: ciLower, upper: ciUpper, n: nTotal },
+      chi: { value: chiSquare, valid: chiValid, significant: chiValid && chiSquare > 3.841 },
+      histogramData: bins,
+    };
+  }, [logs]);
+
   function handleExportCsv() {
     const headers = [
       'Waktu',
@@ -335,6 +441,115 @@ export default function DashboardPage() {
                   <Legend />
                 </PieChart>
               </ResponsiveContainer>
+            </div>
+          </div>
+        </section>
+
+        {/* Ringkasan Komputasi Statistik */}
+        <section className="space-y-6">
+          <div>
+            <h2 className="text-lg font-bold tracking-tight">Ringkasan Komputasi Statistik</h2>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              Analisis deskriptif, inferensial, dan distribusi frekuensi real-time dari data pengujian
+            </p>
+          </div>
+
+          {/* 1. Tabel Statistik Deskriptif */}
+          <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+            <div className="px-5 py-4 border-b border-zinc-200 dark:border-zinc-800">
+              <h3 className="text-sm font-semibold">Statistik Deskriptif (Variabel Numerik)</h3>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-zinc-50 dark:bg-zinc-800/50 text-xs uppercase text-zinc-500 dark:text-zinc-400">
+                  <tr>
+                    <th className="px-4 py-3 font-medium">Kelompok Data</th>
+                    <th className="px-4 py-3 font-medium">n</th>
+                    <th className="px-4 py-3 font-medium">Mean</th>
+                    <th className="px-4 py-3 font-medium">Median (Q2)</th>
+                    <th className="px-4 py-3 font-medium">SD</th>
+                    <th className="px-4 py-3 font-medium">Varians</th>
+                    <th className="px-4 py-3 font-medium">Min</th>
+                    <th className="px-4 py-3 font-medium">Max</th>
+                    <th className="px-4 py-3 font-medium">IQR (Q3 - Q1)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 font-mono text-xs">
+                  {statsSummary.descriptiveRows.map((row) => (
+                    <tr key={row.label} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition">
+                      <td className="px-4 py-3 font-sans font-medium text-sm">{row.label}</td>
+                      <td className="px-4 py-3">{row.n}</td>
+                      <td className="px-4 py-3">{row.mean.toFixed(2)}</td>
+                      <td className="px-4 py-3">{row.median.toFixed(2)}</td>
+                      <td className="px-4 py-3">{row.sd.toFixed(2)}</td>
+                      <td className="px-4 py-3">{row.variance.toFixed(2)}</td>
+                      <td className="px-4 py-3">{row.min.toFixed(2)}</td>
+                      <td className="px-4 py-3">{row.max.toFixed(2)}</td>
+                      <td className="px-4 py-3">{row.iqr.toFixed(2)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* 2. Kartu Statistik Inferensial & 3. Histogram Distribusi Jarak */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Kartu Inferensial */}
+            <div className="space-y-4">
+              <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
+                <h3 className="text-sm font-semibold">95% Confidence Interval (Proporsi)</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Tingkat keberhasilan sistem (n = {statsSummary.ci.n})
+                </p>
+                <div className="mt-3 text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  {statsSummary.ci.lower.toFixed(2)}% – {statsSummary.ci.upper.toFixed(2)}%
+                </div>
+                <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                  Proporsi titik (p): {statsSummary.ci.p.toFixed(2)}%
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
+                <h3 className="text-sm font-semibold">Uji Chi-Square (χ²) 2×2</h3>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+                  Klasifikasi vs Status Siklus (df = 1, α = 0.05, χ² tabel = 3.841)
+                </p>
+                <div className="mt-3 text-2xl font-bold font-mono">
+                  χ² = {statsSummary.chi.valid ? statsSummary.chi.value.toFixed(3) : 'N/A'}
+                </div>
+                <p
+                  className={`mt-1.5 text-xs font-medium ${
+                    !statsSummary.chi.valid
+                      ? 'text-zinc-500'
+                      : statsSummary.chi.significant
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {!statsSummary.chi.valid
+                    ? 'Data belum mencukupi untuk uji Chi-Square (frekuensi harapan 0).'
+                    : statsSummary.chi.significant
+                    ? 'Signifikan (χ² hitung > 3.841): Ada hubungan signifikan antara klasifikasi dan status siklus.'
+                    : 'Tidak Signifikan (χ² hitung ≤ 3.841): Tidak ada hubungan signifikan pada α = 0.05.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Histogram Distribusi Jarak HC-SR04 */}
+            <div className="lg:col-span-2 rounded-2xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5">
+              <h3 className="text-sm font-semibold mb-4">Histogram Distribusi Jarak HC-SR04</h3>
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={statsSummary.histogramData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#3f3f46" opacity={0.2} />
+                    <XAxis dataKey="interval" fontSize={12} />
+                    <YAxis allowDecimals={false} fontSize={12} />
+                    <Tooltip />
+                    <Bar dataKey="count" name="Frekuensi" fill="#06b6d4" radius={[6, 6, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
             </div>
           </div>
         </section>
